@@ -33,6 +33,25 @@ DROPIN="$HOME/.config/systemd/user/docker-desktop.service.d/rdp-session.conf"
 AUTOSTART_DIRS=("$HOME/.config/windows-terminal-desktop/autostart" "$HOME/.config/autostart")
 TEST_DIR="$HOME/docker-test"
 
+usage() {
+  cat <<'EOF'
+docker-desktop-rdp.sh - Docker Desktop for Linux inside WSL, usable from the GNOME RDP desktop
+
+Usage: docker-desktop-rdp.sh [command]
+   or: curl -fsSL https://raw.githubusercontent.com/adinmaccabee/docker-desktop-rdp/main/docker-desktop-rdp.sh | bash -s -- [command]
+
+  all        install + desktop + restart (default)
+  install    apt repo, Docker Desktop .deb, kvm group   (sudo)
+  desktop    launcher, icon, autostart, systemd drop-in (no sudo)
+  open       show the Docker Desktop window (start it if needed)
+  restart    full restart using the live RDP session's display
+  stop       quit Docker Desktop
+  status     service / engine / containers
+  test       run a dice-roller page on http://localhost:8080
+  test-rm    remove the test container
+EOF
+}
+
 say() { printf '\033[1;34m==>\033[0m %s\n' "$*"; }
 warn() { printf '\033[1;33m!!\033[0m %s\n' "$*" >&2; }
 
@@ -73,7 +92,7 @@ do_install() {
   [ -e /dev/kvm ] || warn "/dev/kvm not found - enable nested virtualization for WSL or Docker Desktop won't start"
   if ! id -nG | tr ' ' '\n' | grep -qx kvm; then
     sudo usermod -aG kvm "$USER"
-    warn "Added you to the kvm group. Run 'wsl --shutdown' in Windows, reconnect, then run: $0 desktop && $0 restart"
+    warn "Added you to the kvm group. Run 'wsl --shutdown' in Windows, reconnect to the RDP desktop, then run this script again with: desktop, then restart"
   fi
 }
 
@@ -123,7 +142,7 @@ LAUNCH
 }
 
 do_desktop() {
-  [ -x /opt/docker-desktop/bin/docker-desktop ] || { warn "Docker Desktop not installed - run: $0 install"; exit 1; }
+  [ -x /opt/docker-desktop/bin/docker-desktop ] || { warn "Docker Desktop not installed - run this script with: install"; exit 1; }
 
   say "Installing launcher: $LAUNCHER"
   write_launcher
@@ -206,7 +225,7 @@ do_restart() {
   user_systemctl restart docker-desktop
   say "Waiting for the engine..."
   for _ in $(seq 1 60); do docker info >/dev/null 2>&1 && break; sleep 2; done
-  docker info >/dev/null 2>&1 && say "Engine ready - window should be on the RDP desktop" || warn "Engine not ready yet; check: $0 status"
+  docker info >/dev/null 2>&1 && say "Engine ready - window should be on the RDP desktop" || warn "Engine not ready yet; check with: docker info"
 }
 
 do_open() {
@@ -271,6 +290,6 @@ case "${1:-all}" in
   status)   do_status ;;
   test)     do_test ;;
   test-rm)  do_test_rm ;;
-  -h|--help|help) sed -n '2,25p' "$0" | sed 's/^# \{0,1\}//' ;;
-  *) warn "Unknown command: $1"; sed -n '15,25p' "$0" | sed 's/^# \{0,1\}//'; exit 1 ;;
+  -h|--help|help) usage ;;
+  *) warn "Unknown command: $1"; usage; exit 1 ;;
 esac

@@ -22,19 +22,34 @@ Docker Desktop on Windows can't put its window inside a Linux RDP desktop. This 
 
 ## Quick start
 
+Run it straight from GitHub in your WSL Ubuntu terminal:
+
 ```bash
-git clone <this repo> && cd docker-desktop-rdp
-./docker-desktop-rdp.sh            # install + desktop fixes + start
+curl -fsSL https://raw.githubusercontent.com/adinmaccabee/docker-desktop-rdp/main/docker-desktop-rdp.sh | bash
 ```
+
+Or from Windows PowerShell:
+
+```powershell
+wsl -d Ubuntu -- bash -c "curl -fsSL https://raw.githubusercontent.com/adinmaccabee/docker-desktop-rdp/main/docker-desktop-rdp.sh | bash"
+```
+
+To run a single command, add `-s -- <command>`:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/adinmaccabee/docker-desktop-rdp/main/docker-desktop-rdp.sh | bash -s -- restart
+```
+
+You can also clone the repo and run `./docker-desktop-rdp.sh` instead.
 
 If the script says it added you to the `kvm` group:
 
 1. Run `wsl --shutdown` in Windows.
 2. Reconnect to the RDP desktop.
-3. Run:
+3. Run the script again with `desktop`, then with `restart`:
    ```bash
-   ./docker-desktop-rdp.sh desktop
-   ./docker-desktop-rdp.sh restart
+   curl -fsSL https://raw.githubusercontent.com/adinmaccabee/docker-desktop-rdp/main/docker-desktop-rdp.sh | bash -s -- desktop
+   curl -fsSL https://raw.githubusercontent.com/adinmaccabee/docker-desktop-rdp/main/docker-desktop-rdp.sh | bash -s -- restart
    ```
 
 Then open **Docker Desktop** from the GNOME app grid.
