@@ -1,0 +1,98 @@
+# docker-desktop-rdp
+
+Run **Docker Desktop for Linux inside WSL Ubuntu** and use it from the GNOME desktop you reach over RDP (the Windows Terminal "enhanced session" desktop).
+
+Docker Desktop on Windows can't put its window inside a Linux RDP desktop. This script installs the **Linux** build of Docker Desktop inside WSL, using nested KVM, and works around the problems that stop it showing up in the RDP session.
+
+> ⚠️ Docker doesn't support this setup. It works on the setup listed below, but a future Docker Desktop update could break it.
+
+## Tested on
+
+- Windows 11 with WSL 2 and nested virtualization (`/dev/kvm` present inside WSL)
+- Ubuntu 26.04 with systemd enabled
+- GNOME desktop over RDP (Windows Terminal enhanced session)
+- Docker Desktop 4.100.1
+
+## Requirements
+
+- WSL 2 distro with **systemd** enabled (`ps -p 1 -o comm=` prints `systemd`)
+- **`/dev/kvm`** available inside WSL
+- x86_64 (amd64)
+- `sudo` access
+
+## Quick start
+
+```bash
+git clone <this repo> && cd docker-desktop-rdp
+./docker-desktop-rdp.sh            # install + desktop fixes + start
+```
+
+If the script says it added you to the `kvm` group:
+
+1. Run `wsl --shutdown` in Windows.
+2. Reconnect to the RDP desktop.
+3. Run:
+   ```bash
+   ./docker-desktop-rdp.sh desktop
+   ./docker-desktop-rdp.sh restart
+   ```
+
+Then open **Docker Desktop** from the GNOME app grid.
+
+## Commands
+
+| Command | What it does |
+|---|---|
+| `all` (default) | `install` + `desktop` + `restart` |
+| `install` | Adds Docker's apt repo, installs the Docker Desktop `.deb`, adds you to `kvm` (uses sudo) |
+| `desktop` | Installs the app-grid launcher, icon, login autostart and systemd drop-in (no sudo) |
+| `open` | Shows the Docker Desktop window, or starts Docker Desktop if it isn't running |
+| `restart` | Fully restarts Docker Desktop using the live RDP session's display |
+| `stop` | Quits Docker Desktop |
+| `status` | Shows the service, engine version and running containers |
+| `test` | Runs a dice-roller page on <http://localhost:8080> to check things work |
+| `test-rm` | Removes the test container |
+
+`open` and `restart` work from any WSL terminal. They read the display settings from the running RDP desktop.
+
+## Why the extra plumbing is needed
+
+| Problem | Cause | Fix |
+|---|---|---|
+| Apt fails with `Malformed entry … (Component)` | Some Ubuntu releases leave the codename empty in `/etc/os-release` | Codename falls back to `lsb_release`, then to `noble` |
+| Window crashes on start | `docker-desktop.service` runs under the systemd user manager, which doesn't know the RDP desktop's Wayland/X display | The desktop's display settings are written to `~/.config/docker-desktop-rdp.env` and loaded by a systemd drop-in (`EnvironmentFile=`) |
+| No icon in the app grid | The RDP desktop runs in its own mount namespace and can't see `/usr/share/applications` or `/opt/docker-desktop`. Only `$HOME` and `/tmp` are shared | The launcher and icon are copied into `~/.local/share` |
+| No tray (whale) icon | The desktop uses a private D-Bus, not the systemd user bus | The desktop's `DBUS_SESSION_BUS_ADDRESS` is passed to the service |
+| Closing the window and clicking the icon does nothing | Closing only hides the window; the service keeps running | The launcher asks the running service to show its window, and restarts it only after a new login |
+
+## Files it creates
+
+```
+~/.local/bin/start-docker-desktop-rdp.sh                          launcher (app grid + autostart)
+~/.local/share/applications/docker-desktop.desktop                app-grid entry
+~/.local/share/icons/hicolor/256x256/apps/docker-desktop.png      icon
+~/.config/windows-terminal-desktop/autostart/docker-desktop-rdp.desktop
+~/.config/autostart/docker-desktop-rdp.desktop
+~/.config/systemd/user/docker-desktop.service.d/rdp-session.conf  EnvironmentFile drop-in
+~/.config/docker-desktop-rdp.env                                  current desktop's display env (generated)
+```
+
+## Troubleshooting
+
+- **Engine won't start:** check that `/dev/kvm` exists and that `id` lists `kvm`, then run `journalctl --user -u docker-desktop -n 50`.
+- **Window doesn't appear:** run `./docker-desktop-rdp.sh restart` from a WSL terminal while connected to the RDP desktop.
+- **Docker Desktop uses too much memory:** its VM defaults to about 4 GB of RAM and all CPUs. Change this in Docker Desktop under **Settings → Resources**.
+
+## Uninstall
+
+```bash
+systemctl --user disable --now docker-desktop
+sudo apt-get remove docker-desktop
+rm -f ~/.local/bin/start-docker-desktop-rdp.sh \
+      ~/.local/share/applications/docker-desktop.desktop \
+      ~/.local/share/icons/hicolor/256x256/apps/docker-desktop.png \
+      ~/.config/windows-terminal-desktop/autostart/docker-desktop-rdp.desktop \
+      ~/.config/autostart/docker-desktop-rdp.desktop \
+      ~/.config/docker-desktop-rdp.env
+rm -rf ~/.config/systemd/user/docker-desktop.service.d
+```
