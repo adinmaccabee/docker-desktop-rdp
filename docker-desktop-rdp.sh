@@ -136,9 +136,10 @@ if systemctl --user is-active --quiet docker-desktop && [ "$ENV_CHANGED" = 0 ]; 
 else
   systemctl --user daemon-reload
   # Stop, drop the UI's GPU caches (left corrupt when WSL kills it), then start.
-  systemctl --user stop docker-desktop
-  (cd "$HOME/.config/Docker Desktop" 2>/dev/null &&
-    rm -rf GPUCache GPUPersistentCache DawnGraphiteCache DawnWebGPUCache "Code Cache")
+  # Only clear the caches if the stop worked - never under a running UI.
+  systemctl --user stop docker-desktop &&
+    (cd "$HOME/.config/Docker Desktop" 2>/dev/null &&
+      rm -rf GPUCache GPUPersistentCache DawnGraphiteCache DawnWebGPUCache "Code Cache")
   systemctl --user start docker-desktop
 fi
 LAUNCH
