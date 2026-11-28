@@ -79,6 +79,7 @@ Then open **Docker Desktop** from the GNOME app grid.
 | No icon in the app grid | The RDP desktop runs in its own mount namespace and can't see `/usr/share/applications` or `/opt/docker-desktop`. Only `$HOME` and `/tmp` are shared | The launcher and icon are copied into `~/.local/share` |
 | No tray (whale) icon | The desktop uses a private D-Bus, not the systemd user bus | The desktop's `DBUS_SESSION_BUS_ADDRESS` is passed to the service |
 | Closing the window and clicking the icon does nothing | Closing only hides the window; the service keeps running | The launcher asks the running service to show its window, and restarts it only after a new login |
+| After `wsl --shutdown` or a WSL checkpoint, the window never appears ("Docker Desktop couldn't open a window") | WSL kills Docker Desktop mid-run and leaves the UI's GPU/shader caches corrupt | Every full start (`restart`, or the launcher after a new login) stops Docker Desktop and clears those caches first. They rebuild automatically |
 
 ## Files it creates
 
@@ -95,7 +96,7 @@ Then open **Docker Desktop** from the GNOME app grid.
 ## Troubleshooting
 
 - **Engine won't start:** check that `/dev/kvm` exists and that `id` lists `kvm`, then run `journalctl --user -u docker-desktop -n 50`.
-- **Window doesn't appear:** run `./docker-desktop-rdp.sh restart` from a WSL terminal while connected to the RDP desktop.
+- **Window doesn't appear, or "Docker Desktop couldn't open a window":** run `./docker-desktop-rdp.sh restart` from a WSL terminal while connected to the RDP desktop. It clears Docker Desktop's GPU caches, which go bad when WSL shuts down while Docker Desktop is running. If you installed with an older version of this script, run `desktop` once first to update the launcher.
 - **Docker Desktop uses too much memory:** its VM defaults to about 4 GB of RAM and all CPUs. Change this in Docker Desktop under **Settings → Resources**.
 
 ## Uninstall

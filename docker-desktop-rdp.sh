@@ -135,7 +135,11 @@ if systemctl --user is-active --quiet docker-desktop && [ "$ENV_CHANGED" = 0 ]; 
     /opt/docker-desktop/bin/docker-desktop
 else
   systemctl --user daemon-reload
-  systemctl --user restart docker-desktop
+  # Stop, drop the UI's GPU caches (left corrupt when WSL kills it), then start.
+  systemctl --user stop docker-desktop
+  (cd "$HOME/.config/Docker Desktop" 2>/dev/null &&
+    rm -rf GPUCache GPUPersistentCache DawnGraphiteCache DawnWebGPUCache "Code Cache")
+  systemctl --user start docker-desktop
 fi
 LAUNCH
   chmod +x "$LAUNCHER"
@@ -218,11 +222,23 @@ DBUS_SESSION_BUS_ADDRESS=$(get DBUS_SESSION_BUS_ADDRESS)
 EOF
 }
 
+# Electron's GPU/shader caches get corrupted when WSL shuts down under a running Docker
+# Desktop (wsl --shutdown, checkpoints, reboots). The UI then starts but never shows its
+# window ("Docker Desktop couldn't open a window"). They're only caches, so clear them
+# whenever Docker Desktop is stopped for a full start.
+clear_ui_gpu_cache() {
+  local dir="$HOME/.config/Docker Desktop"
+  [ -d "$dir" ] || return 0
+  (cd "$dir" && rm -rf GPUCache GPUPersistentCache DawnGraphiteCache DawnWebGPUCache "Code Cache")
+}
+
 do_restart() {
   refresh_env_from_session
   say "Restarting Docker Desktop"
   user_systemctl daemon-reload
-  user_systemctl restart docker-desktop
+  user_systemctl stop docker-desktop
+  clear_ui_gpu_cache
+  user_systemctl start docker-desktop
   say "Waiting for the engine..."
   for _ in $(seq 1 60); do docker info >/dev/null 2>&1 && break; sleep 2; done
   docker info >/dev/null 2>&1 && say "Engine ready - window should be on the RDP desktop" || warn "Engine not ready yet; check with: docker info"
