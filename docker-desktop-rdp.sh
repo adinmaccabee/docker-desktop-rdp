@@ -26,7 +26,11 @@ set -euo pipefail
 UIDN=$(id -u)
 SESSION_RUNTIME="/tmp/.wt-enhanced-session-$UIDN"
 ENV_FILE="$HOME/.config/docker-desktop-rdp.env"
+ACTIVE_ENV="$HOME/.config/docker-desktop-rdp.env.active"
+REQUEST_FILE="$HOME/.config/docker-desktop-rdp.request"
 LAUNCHER="$HOME/.local/bin/start-docker-desktop-rdp.sh"
+HANDLER="$HOME/.local/bin/docker-desktop-rdp-handler.sh"
+UNIT_DIR="$HOME/.config/systemd/user"
 ICON="$HOME/.local/share/icons/hicolor/256x256/apps/docker-desktop.png"
 APP_FILE="$HOME/.local/share/applications/docker-desktop.desktop"
 DROPIN="$HOME/.config/systemd/user/docker-desktop.service.d/rdp-session.conf"
@@ -102,8 +106,7 @@ write_launcher() {
   cat > "$LAUNCHER" <<'LAUNCH'
 #!/usr/bin/env bash
 # Opens Docker Desktop from the RDP desktop (app grid icon + autostart).
-# Saves this session's display/D-Bus env for the service; reopens the window if running,
-# otherwise (or after a new login) restarts the service with the fresh env.
+# Saves this session's display/D-Bus env and asks docker-desktop-rdp.path to open it.
 SESSION_RUNTIME="${XDG_RUNTIME_DIR:-/tmp/.wt-enhanced-session-$(id -u)}"
 WL="${WAYLAND_DISPLAY:-wayland-0}"
 case "$WL" in /*) ;; *) WL="$SESSION_RUNTIME/$WL" ;; esac
@@ -114,36 +117,77 @@ ST="${XDG_SESSION_TYPE:-wayland}"
 SESSION_BUS="${DBUS_SESSION_BUS_ADDRESS:-}"
 
 ENV_FILE="$HOME/.config/docker-desktop-rdp.env"
-NEW_ENV="DISPLAY=$D
-XAUTHORITY=$XA
-WAYLAND_DISPLAY=$WL
-XDG_CURRENT_DESKTOP=$CD
-XDG_SESSION_TYPE=$ST
-DBUS_SESSION_BUS_ADDRESS=$SESSION_BUS"
-ENV_CHANGED=1
-[ -f "$ENV_FILE" ] && [ "$(cat "$ENV_FILE")" = "$NEW_ENV" ] && ENV_CHANGED=0
 mkdir -p "$(dirname "$ENV_FILE")"
-printf '%s\n' "$NEW_ENV" > "$ENV_FILE"
+# Write atomically: the handler may read it the moment the request lands.
+printf '%s\n' "DISPLAY=$D" "XAUTHORITY=$XA" "WAYLAND_DISPLAY=$WL" \
+  "XDG_CURRENT_DESKTOP=$CD" "XDG_SESSION_TYPE=$ST" \
+  "DBUS_SESSION_BUS_ADDRESS=$SESSION_BUS" > "$ENV_FILE.tmp"
+mv -f "$ENV_FILE.tmp" "$ENV_FILE"
 
-export XDG_RUNTIME_DIR=/run/user/$(id -u)
-export DBUS_SESSION_BUS_ADDRESS=unix:path=$XDG_RUNTIME_DIR/bus
-
-if systemctl --user is-active --quiet docker-desktop && [ "$ENV_CHANGED" = 0 ]; then
-  exec systemd-run --user --collect --quiet \
-    -E DISPLAY="$D" -E XAUTHORITY="$XA" -E WAYLAND_DISPLAY="$WL" \
-    -E XDG_CURRENT_DESKTOP="$CD" -E XDG_SESSION_TYPE="$ST" \
-    /opt/docker-desktop/bin/docker-desktop
-else
-  systemctl --user daemon-reload
-  # Stop, drop the UI's GPU caches (left corrupt when WSL kills it), then start.
-  # Only clear the caches if the stop worked - never under a running UI.
-  systemctl --user stop docker-desktop &&
-    (cd "$HOME/.config/Docker Desktop" 2>/dev/null &&
-      rm -rf GPUCache GPUPersistentCache DawnGraphiteCache DawnWebGPUCache "Code Cache")
-  systemctl --user start docker-desktop
-fi
+# The RDP desktop can't reach the systemd user manager (/run/user is hidden from it), so
+# just drop a request; docker-desktop-rdp.path (outside the desktop) does the rest.
+date +%s%N > "$HOME/.config/docker-desktop-rdp.request"
 LAUNCH
   chmod +x "$LAUNCHER"
+
+  cat > "$HANDLER" <<'HANDLE'
+#!/usr/bin/env bash
+# Run by docker-desktop-rdp.service (under the systemd user manager, outside the RDP
+# desktop) whenever the desktop's launcher drops a request.
+#   - Window open (running for this desktop session): bring it to the front.
+#   - Window closed, not running, or started for an older desktop session: stop, clear the
+#     UI's GPU caches (left corrupt when WSL kills it), start with this session's display.
+#     A full restart is the only way back once the window is closed: in this setup the
+#     running UI can't open a new window (tray, icon and second instance all fail), and
+#     the UI can't be restarted on its own - killing it stops the whole service.
+set -u
+ENV_FILE="$HOME/.config/docker-desktop-rdp.env"
+ACTIVE_ENV="$HOME/.config/docker-desktop-rdp.env.active"
+[ -f "$ENV_FILE" ] || exit 0
+val() { sed -n "s/^$1=//p" "$ENV_FILE" | head -1; }
+
+# The dashboard's renderer process only exists while its window is open.
+if systemctl --user is-active --quiet docker-desktop && cmp -s "$ENV_FILE" "$ACTIVE_ENV" &&
+   pgrep -u "$(id -u)" -f '^/opt/docker-desktop/Docker Desktop --type=renderer' >/dev/null; then
+  # Launching the UI binary again makes the running one (Electron single instance) raise it.
+  exec systemd-run --user --collect --quiet \
+    -E DISPLAY="$(val DISPLAY)" -E XAUTHORITY="$(val XAUTHORITY)" \
+    -E WAYLAND_DISPLAY="$(val WAYLAND_DISPLAY)" -E XDG_CURRENT_DESKTOP="$(val XDG_CURRENT_DESKTOP)" \
+    -E XDG_SESSION_TYPE="$(val XDG_SESSION_TYPE)" \
+    "/opt/docker-desktop/Docker Desktop" --name=dashboard
+fi
+
+# Only clear the caches if the stop worked - never under a running UI.
+systemctl --user stop docker-desktop &&
+  (cd "$HOME/.config/Docker Desktop" 2>/dev/null &&
+    rm -rf GPUCache GPUPersistentCache DawnGraphiteCache DawnWebGPUCache "Code Cache")
+cp -f "$ENV_FILE" "$ACTIVE_ENV"
+systemctl --user start docker-desktop
+HANDLE
+  chmod +x "$HANDLER"
+}
+
+write_request_units() {
+  mkdir -p "$UNIT_DIR"
+  cat > "$UNIT_DIR/docker-desktop-rdp.path" <<EOF
+[Unit]
+Description=Open Docker Desktop when the RDP desktop asks
+
+[Path]
+PathModified=$REQUEST_FILE
+Unit=docker-desktop-rdp.service
+
+[Install]
+WantedBy=default.target
+EOF
+  cat > "$UNIT_DIR/docker-desktop-rdp.service" <<EOF
+[Unit]
+Description=Open or start Docker Desktop for the RDP desktop
+
+[Service]
+Type=oneshot
+ExecStart=$HANDLER
+EOF
 }
 
 do_desktop() {
@@ -194,8 +238,11 @@ EOF
 [Service]
 EnvironmentFile=-%h/.config/docker-desktop-rdp.env
 EOF
+  say "Adding docker-desktop-rdp.path (opens Docker Desktop when the desktop asks)"
+  write_request_units
   user_systemctl daemon-reload
   user_systemctl enable docker-desktop >/dev/null 2>&1 || true
+  user_systemctl enable --now docker-desktop-rdp.path >/dev/null
 }
 
 # ---------------------------------------------------------------- runtime helpers
@@ -239,25 +286,20 @@ do_restart() {
   user_systemctl daemon-reload
   user_systemctl stop docker-desktop
   clear_ui_gpu_cache
+  cp -f "$ENV_FILE" "$ACTIVE_ENV"   # the handler compares against this to decide show vs restart
   user_systemctl start docker-desktop
   say "Waiting for the engine..."
   for _ in $(seq 1 60); do docker info >/dev/null 2>&1 && break; sleep 2; done
   docker info >/dev/null 2>&1 && say "Engine ready - window should be on the RDP desktop" || warn "Engine not ready yet; check with: docker info"
 }
 
+# Same path as clicking the icon: show the window if Docker Desktop is running for this
+# desktop session, otherwise (not running, or started for an older session) restart it.
 do_open() {
-  if user_systemctl is-active --quiet docker-desktop; then
-    refresh_env_from_session
-    set -a; . "$ENV_FILE"; set +a
-    say "Showing Docker Desktop window"
-    XDG_RUNTIME_DIR="/run/user/$UIDN" DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$UIDN/bus" \
-      systemd-run --user --collect --quiet \
-        -E DISPLAY="$DISPLAY" -E XAUTHORITY="$XAUTHORITY" -E WAYLAND_DISPLAY="$WAYLAND_DISPLAY" \
-        -E XDG_CURRENT_DESKTOP="$XDG_CURRENT_DESKTOP" -E XDG_SESSION_TYPE="$XDG_SESSION_TYPE" \
-        /opt/docker-desktop/bin/docker-desktop
-  else
-    do_restart
-  fi
+  [ -x "$HANDLER" ] || { do_restart; return; }
+  refresh_env_from_session
+  say "Opening Docker Desktop"
+  XDG_RUNTIME_DIR="/run/user/$UIDN" DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$UIDN/bus" "$HANDLER"
 }
 
 do_stop() { say "Stopping Docker Desktop"; user_systemctl stop docker-desktop; }
